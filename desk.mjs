@@ -4,6 +4,7 @@ import {
 
 export { deliveryCancelled, pickupBoard };
 
+const recoveryEndpoint = "http://127.0.0.1:8010/api/recovery/plan";
 const timeZone = "Asia/Kolkata";
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -100,6 +101,151 @@ function shortageTimeline(scenario, shops, board) {
   return panel("Shortage timeline", table(headers, rows, "Shortage timeline by shop and date", "timeline"));
 }
 
+function recoveryStatusBadge(status) {
+  if (status === "already_covered") return badge("Already covered", "covered");
+  if (status === "newly_recovered") return badge("Newly recovered", "recovered");
+  return badge("Still at risk", "risk");
+}
+
+function metricCard(label, value) {
+  return el("div", "metric-card", el("span", "metric-label", label), el("strong", "metric-value number", String(value)));
+}
+
+function recoveryPanel(context) {
+  const { state, name } = context;
+  const plan = state.recovery;
+  const children = [];
+
+  if (state.recoveryLoading) {
+    children.push(el("p", "panel-note", "Requesting deterministic recovery plan from backend..."));
+  }
+  if (state.recoveryError) {
+    children.push(el("p", "recovery-error", state.recoveryError));
+  }
+  if (!plan && !state.recoveryLoading && !state.recoveryError) {
+    children.push(el("p", "empty", "Click \"Generate Recovery Plan\" to request an OR-Tools recommendation for the current supplier status."));
+  }
+
+  if (plan) {
+    const summary = plan.pickup_summary;
+    children.push(
+      el("div", "recovery-notice",
+        el("strong", "", "Recommendation only — no purchase or transfer has been executed."),
+        el("p", "", "Quote capacities, costs, and ETAs come from challenge planning data, not verified live supplier availability."),
+      ),
+      el("div", "recovery-meta",
+        el("span", "", "Solver: " + plan.solver_status),
+        el("span", "", "Scenario: " + plan.scenario_name),
+        el("span", "", "Disruption: " + (plan.supplier_disruption ? "Active" : "Inactive")),
+      ),
+      el("div", "recovery-metrics",
+        metricCard("Total orders", summary.total_orders),
+        metricCard("Already covered", summary.orders_already_covered_before_recovery),
+        metricCard("Newly recovered", summary.orders_newly_recovered),
+        metricCard("Covered after recovery", summary.orders_fully_covered_after_recovery),
+        metricCard("Remaining at risk", summary.orders_remaining_at_risk),
+        metricCard("Units recovered", summary.total_pickup_units_recovered),
+        metricCard("Available budget", money.format(plan.available_budget)),
+        metricCard("Recovery cost", money.format(plan.total_recovery_cost)),
+        metricCard("Remaining budget", money.format(plan.remaining_budget)),
+      ),
+    );
+
+    const actionRows = plan.recovery_actions.map(action => el("tr", "",
+      el("td", "code", action.quote_id),
+      el("td", "", action.quote_kind),
+      el("td", "", action.recovery_source_name),
+      el("td", "", action.destination_shop_name),
+      el("td", "number", String(action.recommended_quantity)),
+      el("td", "", when(action.expected_arrival)),
+      el("td", "number", money.format(action.cost_per_unit)),
+      el("td", "number", money.format(action.total_action_cost)),
+      el("td", "code", action.orders_supported.length ? action.orders_supported.join(", ") : "—"),
+    ));
+    children.push(
+      el("h3", "subpanel-title", "Recommended recovery actions"),
+      actionRows.length
+        ? table(
+          ["Quote ID", "Type", "Source", "Destination", "Qty", "Expected arrival", "Cost / unit", "Action cost", "Supported orders"],
+          actionRows,
+          "Recommended recovery actions",
+        )
+        : el("p", "empty", "No recovery actions needed or recommended."),
+    );
+
+    const statusRows = plan.order_statuses.map(order => el("tr", "",
+      el("td", "code", order.order_id),
+      el("td", "", name(order.destination)),
+      el("td", "number", String(order.units)),
+      el("td", "", when(order.due)),
+      el("td", "number", String(order.baseline_available)),
+      el("td", "number", String(order.post_recovery_available)),
+      el("td", "", recoveryStatusBadge(order.status)),
+    ));
+    children.push(
+      el("h3", "subpanel-title", "Pickup order statuses"),
+      table(
+        ["Order", "Destination", "Units", "Deadline", "Baseline avail.", "Post-recovery avail.", "Status"],
+        statusRows,
+        "Recovery order statuses",
+      ),
+    );
+
+    if (plan.unrecovered_orders.length) {
+      const unrecoveredRows = plan.unrecovered_orders.map(order => el("tr", "",
+        el("td", "code", order.order_id),
+        el("td", "", order.destination_name),
+        el("td", "number", String(order.required_units)),
+        el("td", "number", String(order.available_units)),
+        el("td", "number", String(order.remaining_shortage)),
+        el("td", "", when(order.pickup_deadline)),
+        el("td", "reason-cell", order.reason),
+      ));
+      children.push(
+        el("h3", "subpanel-title", "Unrecovered orders"),
+        table(
+          ["Order", "Destination", "Required", "Available", "Shortage", "Deadline", "Reason"],
+          unrecoveredRows,
+          "Unrecovered orders",
+        ),
+      );
+    }
+  }
+
+  return panel("Recovery recommendation", ...children);
+}
+
+async function requestRecoveryPlan(context) {
+  const { state, refresh } = context;
+  if (state.recoveryLoading) return;
+  state.recoveryLoading = true;
+  state.recoveryError = "";
+  refresh("Generating recovery plan...");
+
+  try {
+    const response = await fetch(recoveryEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ supplier_disruption: state.cancelled }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = payload?.detail || `Recovery API returned HTTP ${response.status}.`;
+      throw new Error(detail);
+    }
+    state.recovery = payload;
+    state.recoveryError = "";
+    state.recoveryLoading = false;
+    refresh("Recovery recommendation ready (" + payload.solver_status + ").", "generate-recovery");
+  } catch (error) {
+    state.recoveryError = error instanceof TypeError
+      ? "Could not reach recovery backend at " + recoveryEndpoint + ". Start the FastAPI server and try again."
+      : error.message;
+    state.recoveryLoading = false;
+    refresh(state.recoveryError, "generate-recovery");
+  }
+}
+
 function purchasingView(context) {
   const { scenario, state, shops, name, board, refresh } = context;
   const risks = board.filter(order => order.atRisk);
@@ -108,8 +254,22 @@ function purchasingView(context) {
   toggle.id = "supplier-toggle";
   toggle.addEventListener("click", () => {
     state.cancelled = !state.cancelled;
+    state.recovery = null;
+    state.recoveryError = "";
     refresh(state.cancelled ? "Supplier cancellation recorded." : "Original supplier schedule restored.", toggle.id);
   });
+
+  const generate = button(
+    state.recoveryLoading ? "Generating recovery plan..." : "Generate Recovery Plan",
+    "secondary",
+  );
+  generate.id = "generate-recovery";
+  generate.disabled = state.recoveryLoading;
+  generate.addEventListener("click", () => {
+    void requestRecoveryPlan(context);
+  });
+
+  const controls = el("div", "heading-actions", toggle, generate);
 
   const brief = el("div", "brief", el("strong", "brief-count", String(risks.length) + " / " + board.length),
     el("div", "", el("strong", "", "pickups at risk"),
@@ -132,9 +292,10 @@ function purchasingView(context) {
   ]);
 
   return [
-    heading("Purchasing", scenario.supplier + (state.cancelled ? " · " + scenario.days + "-day dispatch pause" : " · Dispatches scheduled"), toggle),
+    heading("Purchasing", scenario.supplier + (state.cancelled ? " · " + scenario.days + "-day dispatch pause" : " · Dispatches scheduled"), controls),
     brief,
     shortageTimeline(scenario, shops, board),
+    recoveryPanel(context),
     el("div", "columns",
       panel("Supplier deliveries", listing(deliveries, "No supplier deliveries.")),
       panel("Recovery quotes", el("p", "panel-note", money.format(scenario.budget) + " budget · " +
@@ -256,7 +417,14 @@ async function start() {
     const warehouses = scenario.locations.filter(location => location.kind === "warehouse");
     const names = new Map(scenario.locations.map(location => [location.id, location.name]));
     const name = id => names.get(id) ?? id;
-    const state = { cancelled: false, dispatches: [], shop: shops[0]?.id };
+    const state = {
+      cancelled: false,
+      dispatches: [],
+      shop: shops[0]?.id,
+      recovery: null,
+      recoveryLoading: false,
+      recoveryError: "",
+    };
     const views = { purchasing: purchasingView, shop: shopView, warehouse: warehouseView };
 
     document.querySelector("#scenario").textContent = scenario.name;

@@ -888,6 +888,7 @@ tbody tr:hover td { background: rgba(30, 41, 59, 0.55); }
 .metric-card.tone-ok { border-top-color: var(--ok); }
 .metric-card.tone-warn { border-top-color: var(--warn); }
 .metric-card.tone-cyan { border-top-color: var(--cyan); }
+.metric-card.tone-neutral { border-top-color: var(--line-strong); }
 
 /* Visual Progress Bars & Compact Telemetry Strips */
 .viz-strip {

@@ -542,6 +542,8 @@ test("9: Stock Monitor & Need-by renders product stock, risk status, and disclai
   assert.match(text, /PU-216/);
   assert.match(text, /Rau shop/);
   assert.match(text, /If disrupted: 6 short/);
+  assert.match(text, /Shop short \(if disrupted\)/);
+  assert.doesNotMatch(byId.get("workspace").findAll?.((el) => el.className?.includes("heatmap-cell"))[0]?.className ?? "", /tone-warn/);
 });
 
 test("10: Delivery Tracker with Demo Clock and manual delay updates", async () => {
@@ -1290,6 +1292,7 @@ test("16: Visual Command Center (#nav-visual) renders all 6 analytics sections a
   assert.match(vccText, /5 · Logistics Analytics/);
   assert.match(vccText, /6 · Risk & Deadline Timeline/);
   assert.match(vccText, /If disrupted: 6 short/);
+  assert.match(vccText, /Shortage \(if disrupted\)/);
   assert.match(vccText, /6\/6/);
 
   // Verify build3DSceneData reflects disruption & planned routes deterministically.

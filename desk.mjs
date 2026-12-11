@@ -440,9 +440,32 @@ async function requestRecoveryPlan(context) {
   }
 }
 
-function stockMonitorRiskBadge(loc) {
+function alarmIsElevated(level) {
+  return level === "RED" || level === "AMBER";
+}
+
+function exposureTone(hasExposure, cancelled, alarmLevel = "GREEN") {
+  if (!hasExposure) return "ok";
+  if (cancelled || alarmLevel === "RED") return "risk";
+  if (alarmLevel === "AMBER") return "warn";
+  return "neutral";
+}
+
+function callListStatusTone(status) {
+  const s = String(status || "").toLowerCase();
+  if (s.includes("recovered") && !s.includes("unrecovered")) return "recovered";
+  if (s.includes("covered")) return "covered";
+  if (s.includes("risk") || s.includes("short") || s.includes("unrecovered")) return "risk";
+  return "neutral";
+}
+
+function stockMonitorRiskBadge(loc, cancelled = false) {
   if (loc.kind === "warehouse") return badge("Reserve", "neutral");
-  return loc.at_risk ? badge("At risk", "risk") : badge("Sufficient", "covered");
+  if (!loc.at_risk) return badge("Sufficient", "covered");
+  return badge(
+    cancelled ? "At risk" : "At risk if disrupted",
+    (cancelled || alarmIsElevated(loc.alarm_level)) ? "risk" : "neutral",
+  );
 }
 
 function alarmBadge(level) {
@@ -471,10 +494,18 @@ function stockMonitorPanel(context) {
 
   if (monitor?.product_summary) {
     const p = monitor.product_summary;
-    const riskBadge = p.at_risk ? badge("At risk if disrupted", "risk") : badge("Sufficient", "covered");
+    const pAlarm = p.alarm_level || "GREEN";
+    const riskBadge = p.at_risk
+      ? badge("At risk if disrupted", (state.cancelled || alarmIsElevated(pAlarm)) ? "risk" : "neutral")
+      : badge("Sufficient", "covered");
     const shopLocs = (monitor.locations || []).filter(loc => loc.kind === "shop");
     const totalRequiredUnits = shopLocs.reduce((acc, loc) => acc + Number(loc.required_units || 0), 0);
     const chartMax = Math.max(Number(p.shop_opening_stock || 0), totalRequiredUnits, Number(p.warehouse_stock || 0), 1);
+    const shopShortVal = p.total_shop_shortage ?? p.first_shortage_units;
+    const remShortVal = p.total_remaining_shortage ?? 0;
+    const reqBarTone = totalRequiredUnits > p.shop_opening_stock
+      ? (state.cancelled || pAlarm === "RED" ? "risk" : (pAlarm === "AMBER" ? "warn" : "cyan"))
+      : "ok";
     const linkageText = p.recovery_linkage?.solver_status && p.recovery_linkage.solver_status !== "not_run"
       ? `OR-Tools plan (${p.recovery_linkage.solver_status}): ${p.recovery_linkage.covered_after_recovery} covered after recovery, ${money.format(p.recovery_linkage.total_recovery_cost)} total cost.`
       : "";
@@ -484,20 +515,20 @@ function stockMonitorPanel(context) {
       ),
       el("div", "recovery-meta",
         el("span", "", "Product: " + p.product),
-        alarmBadge(p.alarm_level || "GREEN"),
+        alarmBadge(pAlarm),
         riskBadge,
         el("span", "", "Demo Clock: " + (monitor.demo_clock || state.demoClock)),
         el("span", "", "Need-by: " + (p.need_by ? when(p.need_by) + " (" + p.need_by_order_id + ")" : "No shortage")),
       ),
       el("div", "recovery-metrics stock-kpi-grid",
         metricCard("Shop stock", p.shop_opening_stock, "ok"),
-        metricCard("Total required", totalRequiredUnits, "warn"),
+        metricCard("Total required", totalRequiredUnits, "cyan"),
         metricCard("Warehouse reserve", p.warehouse_stock, "cyan"),
-        metricCard("Shop shortage", p.total_shop_shortage ?? p.first_shortage_units, (p.total_shop_shortage ?? p.first_shortage_units) > 0 ? "risk" : "ok"),
+        metricCard(state.cancelled ? "Shop shortage" : "Shop short (if disrupted)", shopShortVal, exposureTone(shopShortVal > 0, state.cancelled, pAlarm)),
         metricCard("Proposed WH transfer", p.total_warehouse_transferred ?? 0, "cyan"),
-        metricCard("Remaining shortage", p.total_remaining_shortage ?? 0, (p.total_remaining_shortage ?? 0) > 0 ? "risk" : "ok"),
+        metricCard(state.cancelled ? "Remaining shortage" : "Rem. short (if disrupted)", remShortVal, exposureTone(remShortVal > 0, state.cancelled, pAlarm)),
         metricCard("Remaining WH stock", p.remaining_warehouse_stock ?? p.warehouse_stock),
-        metricCard("Earliest need-by", p.need_by ? when(p.need_by) : "None", p.need_by ? "warn" : "ok"),
+        metricCard("Earliest need-by", p.need_by ? when(p.need_by) : "None", pAlarm === "RED" ? "risk" : (pAlarm === "AMBER" ? "warn" : "ok")),
       ),
       el("div", "stock-viz-chart",
         el("div", "viz-item",
@@ -506,7 +537,7 @@ function stockMonitorPanel(context) {
         ),
         el("div", "viz-item",
           el("div", "viz-head", el("span", "", "Total required pickups"), el("strong", "", `${totalRequiredUnits} units`)),
-          progressBar(totalRequiredUnits, chartMax, totalRequiredUnits > p.shop_opening_stock ? "risk" : "warn"),
+          progressBar(totalRequiredUnits, chartMax, reqBarTone),
         ),
         el("div", "viz-item",
           el("div", "viz-head", el("span", "", "Warehouse reserve"), el("strong", "", `${p.warehouse_stock} units`)),
@@ -515,7 +546,11 @@ function stockMonitorPanel(context) {
       ),
       el("div", "heatmap-grid",
         ...monitor.locations.map(loc => {
-          const hmTone = loc.alarm_level === "RED" ? "risk" : (loc.alarm_level === "AMBER" || (loc.kind === "shop" && loc.first_shortage_units > 0) ? "warn" : "ok");
+          const hmTone = loc.alarm_level === "RED"
+            ? "risk"
+            : (loc.alarm_level === "AMBER"
+              ? "warn"
+              : (loc.kind === "shop" && loc.first_shortage_units > 0 && !state.cancelled ? "neutral" : "ok"));
           return el("div", `heatmap-cell tone-${hmTone}`,
             el("div", "heatmap-head",
               el("span", "", loc.location_name),
@@ -539,7 +574,7 @@ function stockMonitorPanel(context) {
         el("p", "", `ETA: ${loc.projected_delivery_eta ? when(loc.projected_delivery_eta) : "—"}`),
         el("p", "", `Pickups: ${loc.dependent_pickups.length ? loc.dependent_pickups.join(", ") : "—"}`),
         el("p", "", loc.alarm_reason || loc.reason),
-        el("p", "", stockMonitorRiskBadge(loc)),
+        el("p", "", stockMonitorRiskBadge(loc, state.cancelled)),
       );
       return el("tr", "",
         el("td", "", loc.location_name),
@@ -1366,7 +1401,7 @@ function staffDocumentsPanel(context) {
           el("td", "", item.customer_contact),
           el("td", "", item.shop_name),
           el("td", "", when(item.pickup_deadline)),
-          el("td", "", badge(item.recovery_status, "risk")),
+          el("td", "", badge(item.recovery_status, callListStatusTone(item.recovery_status))),
           el("td", "reason-cell", item.reason_for_call),
           el("td", "reason-cell", item.suggested_script),
           el("td", "no-print", copyCallBtn),
@@ -1802,7 +1837,7 @@ function visualCommandCenterPanel(context) {
     el("div", "recovery-metrics",
       metricCard("Total orders", board.length, "cyan"),
       metricCard("Recovered orders", recoveredOrders, recoveredOrders > 0 ? "ok" : "neutral"),
-      metricCard("Inventory shortage", totalShortage, totalShortage > 0 ? "risk" : "ok"),
+      metricCard(state.cancelled ? "Inventory shortage" : "Shortage (if disrupted)", totalShortage, exposureTone(totalShortage > 0, state.cancelled, ps?.alarm_level)),
       metricCard("Budget remaining", money.format(remainingBudget), "ok"),
     ),
   );
@@ -1818,7 +1853,11 @@ function visualCommandCenterPanel(context) {
     ? monitorLocs.map(loc => ({
       name: loc.location_name,
       alarm: loc.alarm_level || "GREEN",
-      tone: loc.alarm_level === "RED" ? "risk" : (loc.alarm_level === "AMBER" || (loc.kind === "shop" && loc.first_shortage_units > 0) ? "warn" : "ok"),
+      tone: loc.alarm_level === "RED"
+        ? "risk"
+        : (loc.alarm_level === "AMBER"
+          ? "warn"
+          : (loc.kind === "shop" && loc.first_shortage_units > 0 && !state.cancelled ? "neutral" : "ok")),
       meta: loc.kind === "shop"
         ? `Stock ${loc.opening_stock} / Req ${loc.required_units} · ${shortageStatusLabel(loc.first_shortage_units, state.cancelled)}`
         : `Reserve ${loc.opening_stock} units`,
@@ -1842,7 +1881,7 @@ function visualCommandCenterPanel(context) {
       ),
       el("div", "vcc-bar-row",
         el("div", "viz-head", el("span", "", "Required pickup units"), el("strong", "", `${totalReq} units`)),
-        progressBar(totalReq, invMax, totalReq > shopOpening ? "risk" : "warn"),
+        progressBar(totalReq, invMax, totalReq > shopOpening ? (state.cancelled || ps?.alarm_level === "RED" ? "risk" : (ps?.alarm_level === "AMBER" ? "warn" : "cyan")) : "ok"),
       ),
       el("div", "vcc-bar-row",
         el("div", "viz-head", el("span", "", "Warehouse reserve"), el("strong", "", `${whReserve} units`)),
@@ -2213,10 +2252,10 @@ function purchasingView(context) {
           metricCard("Total pickups", board.length),
           metricCard("At-risk pickups", risks.length, risks.length > 0 ? "risk" : "ok"),
           metricCard("Recovered pickups", recoveredCount, recoveredCount > 0 ? "cyan" : "neutral"),
-          metricCard("Inventory shortage", totalShortage, totalShortage > 0 ? "risk" : "ok"),
+          metricCard(state.cancelled ? "Inventory shortage" : "Shortage (if disrupted)", totalShortage, exposureTone(totalShortage > 0, state.cancelled, ps?.alarm_level)),
           metricCard("Recovery cost", money.format(recoveryCost), recoveryCost > 0 ? "warn" : "neutral"),
           metricCard("Remaining budget", money.format(remainingBudget), "ok"),
-          metricCard("Earliest need-by", ps?.need_by ? when(ps.need_by) : (first ? when(first.due) : "None"), (ps?.need_by || first) ? "warn" : "ok"),
+          metricCard("Earliest need-by", ps?.need_by ? when(ps.need_by) : (first ? when(first.due) : "None"), alarmIsElevated(ps?.alarm_level) ? (ps?.alarm_level === "RED" ? "risk" : "warn") : "ok"),
           metricCard("Demo Clock", state.demoClock || (scenario.start + "T09:00"), "cyan"),
         ),
         el("div", "recovery-meta",
@@ -2262,7 +2301,7 @@ function purchasingView(context) {
           metricCard("Locations", (scenario.locations ?? []).length, "cyan"),
           metricCard("Pickups", board.length, "ok"),
           metricCard("Deliveries", (scenario.deliveries ?? []).length, state.cancelled ? "risk" : "cyan"),
-          metricCard("Quotes", (scenario.quotes ?? []).length, "warn"),
+          metricCard("Quotes", (scenario.quotes ?? []).length, "cyan"),
         ),
         el("div", "recovery-meta",
           el("span", "", "Active scenario: " + scenario.name),

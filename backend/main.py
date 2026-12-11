@@ -1,5 +1,7 @@
 """FastAPI application for the Supply Chain AI Pickup Desk (Phase 1)."""
 
+import os
+
 from fastapi import FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -77,14 +79,27 @@ app = FastAPI(
     description="Phase 1 backend mirroring the Pickup Desk business rules from operations.mjs.",
 )
 
+DEFAULT_CORS_ORIGINS = [
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8010",
+    "http://localhost:8010",
+]
+
+
+def _allowed_cors_origins() -> list[str]:
+    origins = list(DEFAULT_CORS_ORIGINS)
+    raw_extra = os.environ.get("CORS_ALLOW_ORIGINS", "")
+    for item in raw_extra.split(","):
+        origin = item.strip()
+        if origin and origin != "*" and origin not in origins:
+            origins.append(origin)
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:8000",
-        "http://localhost:8000",
-        "http://127.0.0.1:8010",
-        "http://localhost:8010",
-    ],
+    allow_origins=_allowed_cors_origins(),
     allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["Content-Type", "X-User-Role"],
 )

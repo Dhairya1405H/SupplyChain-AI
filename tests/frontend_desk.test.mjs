@@ -541,6 +541,7 @@ test("9: Stock Monitor & Need-by renders product stock, risk status, and disclai
   assert.match(text, /At risk if disrupted/);
   assert.match(text, /PU-216/);
   assert.match(text, /Rau shop/);
+  assert.match(text, /If disrupted: 6 short/);
 });
 
 test("10: Delivery Tracker with Demo Clock and manual delay updates", async () => {
@@ -1288,6 +1289,7 @@ test("16: Visual Command Center (#nav-visual) renders all 6 analytics sections a
   assert.match(vccText, /4 · Recovery Analytics/);
   assert.match(vccText, /5 · Logistics Analytics/);
   assert.match(vccText, /6 · Risk & Deadline Timeline/);
+  assert.match(vccText, /If disrupted: 6 short/);
   assert.match(vccText, /6\/6/);
 
   // Verify build3DSceneData reflects disruption & planned routes deterministically.
@@ -1315,4 +1317,5 @@ test("16: Visual Command Center (#nav-visual) renders all 6 analytics sections a
   const afterDisrupt = byId.get("workspace").textContent;
   assert.match(afterDisrupt, /3\/6/);
   assert.match(afterDisrupt, /Disrupted \(Cancelled\)/);
+  assert.match(afterDisrupt, /Active short: 6/);
 });

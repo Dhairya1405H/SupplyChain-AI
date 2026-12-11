@@ -451,6 +451,12 @@ function alarmBadge(level) {
   return badge("ALARM: GREEN", "alarm-green");
 }
 
+function shortageStatusLabel(shortageUnits, cancelled) {
+  const qty = Number(shortageUnits || 0);
+  if (qty <= 0) return "0 short";
+  return cancelled ? `Active short: ${qty}` : `If disrupted: ${qty} short`;
+}
+
 function stockMonitorPanel(context) {
   const { scenario, state, refresh } = context;
   const monitor = state.stockMonitor;
@@ -517,7 +523,7 @@ function stockMonitorPanel(context) {
             ),
             el("div", "heatmap-meta",
               loc.kind === "shop"
-                ? `${p.product} · Stock ${loc.opening_stock} / Req ${loc.required_units} · Short ${loc.first_shortage_units}`
+                ? `${p.product} · Stock ${loc.opening_stock} / Req ${loc.required_units} · ${shortageStatusLabel(loc.first_shortage_units, state.cancelled)}`
                 : `${p.product} · Reserve ${loc.opening_stock} · Rem ${loc.remaining_warehouse_stock ?? loc.opening_stock}`,
             ),
           );
@@ -539,7 +545,7 @@ function stockMonitorPanel(context) {
         el("td", "", loc.location_name),
         el("td", "number", String(loc.opening_stock)),
         el("td", "number", String(loc.required_units)),
-        el("td", "number", loc.kind === "shop" ? String(loc.first_shortage_units) : "—"),
+        el("td", "code", loc.kind === "shop" ? shortageStatusLabel(loc.first_shortage_units, state.cancelled) : "—"),
         el("td", "number", loc.kind === "shop" ? String(loc.proposed_warehouse_transfer ?? 0) : "—"),
         el("td", "", loc.need_by ? when(loc.need_by) + " (" + loc.need_by_order_id + ")" : "—"),
         el("td", "", alarmBadge(loc.alarm_level || "GREEN")),
@@ -1814,7 +1820,7 @@ function visualCommandCenterPanel(context) {
       alarm: loc.alarm_level || "GREEN",
       tone: loc.alarm_level === "RED" ? "risk" : (loc.alarm_level === "AMBER" || (loc.kind === "shop" && loc.first_shortage_units > 0) ? "warn" : "ok"),
       meta: loc.kind === "shop"
-        ? `Stock ${loc.opening_stock} / Req ${loc.required_units} · Short ${loc.first_shortage_units}`
+        ? `Stock ${loc.opening_stock} / Req ${loc.required_units} · ${shortageStatusLabel(loc.first_shortage_units, state.cancelled)}`
         : `Reserve ${loc.opening_stock} units`,
     }))
     : scenario.locations.map(loc => ({

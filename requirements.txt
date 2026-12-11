@@ -4,3 +4,4 @@ pydantic==2.14.4
 ortools==9.15.6755
 openpyxl==3.1.5
 python-multipart==0.0.34
+scikit-learn==1.9.1

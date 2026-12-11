@@ -753,3 +753,125 @@ class SourcingRouteResponse(BaseModel):
     queried_at: str
     source_attribution: str
     disclaimer: str
+
+
+class DemandForecastDayItem(BaseModel):
+    date: str
+    day_of_week: int
+    day_name: str
+    is_weekend: bool
+    predicted_units: float
+    recommended_units_ceil: int
+
+
+class DemandFeatureImportanceItem(BaseModel):
+    feature: str
+    label: str
+    mae_importance: float
+    importance_share_pct: float
+
+
+class DemandModelExplainability(BaseModel):
+    gate_rule: str
+    ml_selection_summary: str
+    fallback_selection_summary: str
+    feature_importance_method: str
+    feature_importances: list[DemandFeatureImportanceItem]
+    model_limitations: list[str]
+
+
+class DemandSeriesExplainability(BaseModel):
+    gate_threshold: float
+    mae_gain: float
+    rmse_gain: float
+    passed_mae_gate: bool
+    passed_rmse_gate: bool
+    historical_weekday_mean: float
+    historical_weekend_mean: float
+    historical_weekend_delta: float
+    historical_stdev: float
+    primary_driver: str
+    plain_explanation: str
+
+
+class DemandSeriesForecastItem(BaseModel):
+    series_id: str
+    warehouse: str
+    product: str
+    selected_model: Literal["HistGradientBoostingRegressor", "historical_mean"]
+    selection_reason: str
+    historical_mean: float
+    inner_val_baseline_mae: float
+    inner_val_baseline_rmse: float
+    inner_val_hgbr_mae: float
+    inner_val_hgbr_rmse: float
+    total_horizon_predicted_units: float
+    weekday_avg_predicted: float | None = None
+    weekend_avg_predicted: float | None = None
+    explainability: DemandSeriesExplainability | None = None
+    daily_forecasts: list[DemandForecastDayItem]
+
+
+class InnerValidationSummary(BaseModel):
+    train_start: str
+    train_end: str
+    train_days: int
+    val_start: str
+    val_end: str
+    val_days: int
+    baseline_mae: float
+    baseline_rmse: float
+    hgbr_mae: float
+    hgbr_rmse: float
+    ml_selected_series: list[str]
+
+
+class OutOfSampleHoldoutSummary(BaseModel):
+    train_days: int
+    test_start: str
+    test_end: str
+    test_days: int
+    test_rows: int
+    baseline_mae: float
+    baseline_rmse: float
+    hgbr_mae: float
+    hgbr_rmse: float
+    hybrid_mae: float
+    hybrid_rmse: float
+    ml_selected_series: list[str]
+
+
+class DemandValidationSummary(BaseModel):
+    inner_validation_gate: InnerValidationSummary
+    out_of_sample_holdout: OutOfSampleHoldoutSummary | None = None
+
+
+class DemandLeakageChecks(BaseModel):
+    chronological_split_enforced: bool
+    disjoint_train_eval_dates: bool
+    calendar_only_horizon_features: bool
+    forecast_strictly_after_history: bool
+
+
+class DemandForecastResponse(BaseModel):
+    dataset_source: str
+    advisory_disclaimer: str
+    connected_to_pickup_recovery: bool
+    connected_to_automatic_orders: bool
+    uses_external_ai_apis: bool
+    uses_synthetic_data: bool
+    history_start: str
+    history_end: str
+    history_days: int
+    total_training_rows: int
+    forecast_start: str
+    forecast_end: str
+    horizon_days: int
+    series_count: int
+    ml_selected_count: int
+    historical_mean_fallback_count: int
+    improvement_threshold: float
+    leakage_checks: DemandLeakageChecks
+    validation_summary: DemandValidationSummary
+    model_explainability: DemandModelExplainability | None = None
+    series_forecasts: list[DemandSeriesForecastItem]

@@ -3,20 +3,68 @@ import {
 } from "./operations.mjs";
 import { createSupplyChain3DPanel } from "./supplyChain3DMap.mjs";
 
-export { deliveryCancelled, pickupBoard };
+export { deliveryCancelled, pickupBoard, resolveApiBaseUrl, buildApiEndpoints };
 
-const recoveryEndpoint = "http://127.0.0.1:8010/api/recovery/plan";
-const compareAlternativesEndpoint = "http://127.0.0.1:8010/api/recovery/compare";
-const approveAlternativeEndpoint = "http://127.0.0.1:8010/api/recovery/approve";
-const staffDocumentsEndpoint = "http://127.0.0.1:8010/api/staff/documents";
-const stateEndpoint = "http://127.0.0.1:8010/api/state";
-const auditLogEndpoint = "http://127.0.0.1:8010/api/audit-log";
-const stockMonitorEndpoint = "http://127.0.0.1:8010/api/stock-monitor";
-const deliveryTrackerEndpoint = "http://127.0.0.1:8010/api/deliveries/tracker";
-const excelPreviewEndpoint = "http://127.0.0.1:8010/api/warehouse/excel/preview";
-const excelConfirmEndpoint = "http://127.0.0.1:8010/api/warehouse/excel/confirm";
-const workbookPreviewEndpoint = "http://127.0.0.1:8010/api/excel/workbook/preview";
-const workbookConfirmEndpoint = "http://127.0.0.1:8010/api/excel/workbook/confirm";
+const DEFAULT_API_BASE_URL = "http://127.0.0.1:8010";
+
+function normalizeApiBaseUrl(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function resolveApiBaseUrl(overrideBase) {
+  const explicit = normalizeApiBaseUrl(overrideBase);
+  if (explicit) return explicit;
+
+  const globalConfigured = normalizeApiBaseUrl(globalThis.__SUPPLYCHAIN_API_BASE__);
+  if (globalConfigured) return globalConfigured;
+
+  const metaContent = typeof document !== "undefined"
+    ? normalizeApiBaseUrl(
+      document.querySelector?.('meta[name="supplychain-api-base"]')?.getAttribute?.("content")
+      ?? document.querySelector?.('meta[name="supplychain-api-base"]')?.content
+      ?? "",
+    )
+    : "";
+  if (metaContent) return metaContent;
+
+  return DEFAULT_API_BASE_URL;
+}
+
+function buildApiEndpoints(baseUrl = resolveApiBaseUrl()) {
+  const base = normalizeApiBaseUrl(baseUrl) || DEFAULT_API_BASE_URL;
+  return {
+    recoveryEndpoint: `${base}/api/recovery/plan`,
+    compareAlternativesEndpoint: `${base}/api/recovery/compare`,
+    approveAlternativeEndpoint: `${base}/api/recovery/approve`,
+    staffDocumentsEndpoint: `${base}/api/staff/documents`,
+    stateEndpoint: `${base}/api/state`,
+    auditLogEndpoint: `${base}/api/audit-log`,
+    stockMonitorEndpoint: `${base}/api/stock-monitor`,
+    deliveryTrackerEndpoint: `${base}/api/deliveries/tracker`,
+    excelPreviewEndpoint: `${base}/api/warehouse/excel/preview`,
+    excelConfirmEndpoint: `${base}/api/warehouse/excel/confirm`,
+    workbookPreviewEndpoint: `${base}/api/excel/workbook/preview`,
+    workbookConfirmEndpoint: `${base}/api/excel/workbook/confirm`,
+    demandForecastEndpoint: `${base}/api/demand-forecast`,
+  };
+}
+
+const {
+  recoveryEndpoint,
+  compareAlternativesEndpoint,
+  approveAlternativeEndpoint,
+  staffDocumentsEndpoint,
+  stateEndpoint,
+  auditLogEndpoint,
+  stockMonitorEndpoint,
+  deliveryTrackerEndpoint,
+  excelPreviewEndpoint,
+  excelConfirmEndpoint,
+  workbookPreviewEndpoint,
+  workbookConfirmEndpoint,
+  demandForecastEndpoint,
+} = buildApiEndpoints();
 const timeZone = "Asia/Kolkata";
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -478,6 +526,386 @@ function shortageStatusLabel(shortageUnits, cancelled) {
   const qty = Number(shortageUnits || 0);
   if (qty <= 0) return "0 short";
   return cancelled ? `Active short: ${qty}` : `If disrupted: ${qty} short`;
+}
+
+function extractApiErrorMessage(payload, fallback) {
+  if (!payload || typeof payload !== "object") return fallback;
+  if (typeof payload.detail === "string" && payload.detail.trim()) return payload.detail.trim();
+  if (Array.isArray(payload.detail)) {
+    const msgs = payload.detail.map(item => (typeof item?.msg === "string" ? item.msg.trim() : "")).filter(Boolean);
+    if (msgs.length) return msgs.join("; ");
+  }
+  return fallback;
+}
+
+function isValidDemandForecastPayload(payload) {
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.series_forecasts)) {
+    return false;
+  }
+  return payload.series_forecasts.every(item => (
+    item
+    && typeof item === "object"
+    && typeof item.series_id === "string"
+    && item.series_id.length > 0
+    && typeof item.selected_model === "string"
+    && item.selected_model.length > 0
+    && Array.isArray(item.daily_forecasts)
+    && item.daily_forecasts.every(day => (
+      day
+      && typeof day === "object"
+      && typeof day.date === "string"
+      && Number.isFinite(Number(day.predicted_units))
+    ))
+  ));
+}
+
+async function loadDemandForecast({ state, refresh }, { explicit = false } = {}) {
+  if (state.demandForecastLoading) return;
+  state.demandForecastLoading = true;
+  state.demandForecastAutoAttempted = true;
+  if (explicit) state.demandForecastError = "";
+  refresh();
+
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const rawTimeout = Number(globalThis.__SUPPLYCHAIN_FORECAST_TIMEOUT_MS__);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 10 ? rawTimeout : 15000;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const horizon = Number(state.demandForecastHorizon || 7);
+    const url = `${demandForecastEndpoint}?horizon_days=${encodeURIComponent(String(horizon))}`;
+    const response = await fetch(url, {
+      method: "GET",
+      headers: authHeaders(state, false),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(extractApiErrorMessage(payload, `Demand forecast returned HTTP ${response.status}.`));
+    }
+    if (!explicit && typeof payload?.solver_status === "string" && !("series_forecasts" in (payload || {}))) {
+      state.demandForecastLoading = false;
+      return;
+    }
+    if (!isValidDemandForecastPayload(payload)) {
+      throw new Error("Received malformed or incomplete demand forecast data from backend.");
+    }
+    state.demandForecast = payload;
+    state.demandForecastError = "";
+    if (
+      !state.selectedForecastSeriesId
+      || !payload.series_forecasts.some(s => s.series_id === state.selectedForecastSeriesId)
+    ) {
+      const firstMl = payload.series_forecasts.find(s => s.selected_model === "HistGradientBoostingRegressor");
+      state.selectedForecastSeriesId = firstMl?.series_id || payload.series_forecasts[0]?.series_id || "";
+    }
+    state.demandForecastLoading = false;
+    refresh(explicit ? `Loaded ${payload.series_count ?? payload.series_forecasts.length} advisory demand forecast series.` : "");
+  } catch (error) {
+    state.demandForecastLoading = false;
+    state.demandForecast = null;
+    if (error?.name === "AbortError") {
+      state.demandForecastError = "Demand forecast request timed out. Click Retry Forecast to try again.";
+    } else if (error instanceof TypeError) {
+      state.demandForecastError = "Could not reach Demand Forecast backend at " + demandForecastEndpoint + ".";
+    } else {
+      state.demandForecastError = error?.message || "Could not load demand forecast.";
+    }
+    refresh();
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
+function demandForecastPanel(context) {
+  const { state, refresh } = context;
+  const forecast = state.demandForecast;
+  const defaultAdvisoryText =
+    "Advisory estimates trained solely on challenge dataset data/demand.csv — no live supplier feeds, inventory telemetry, or external demand feeds; not confirmed demand.";
+  const children = [
+    el("div", "recovery-notice",
+      el("strong", "", forecast?.advisory_disclaimer || defaultAdvisoryText),
+    ),
+  ];
+
+  const warehouseValues = forecast && Array.isArray(forecast.series_forecasts)
+    ? [...new Set(forecast.series_forecasts.map(s => s?.warehouse).filter(Boolean))].sort()
+    : [];
+  const warehouseOptions = [
+    { id: "ALL", name: "All warehouses" },
+    ...warehouseValues.map(w => ({ id: w, name: w })),
+  ];
+  const selectedWh = warehouseOptions.some(opt => opt.id === state.demandForecastWarehouseFilter)
+    ? state.demandForecastWarehouseFilter
+    : "ALL";
+  state.demandForecastWarehouseFilter = selectedWh;
+  const whFilter = selector("demand-warehouse-filter", warehouseOptions, selectedWh);
+  whFilter.addEventListener("change", () => {
+    state.demandForecastWarehouseFilter = whFilter.value;
+    refresh("", whFilter.id);
+  });
+
+  const modelFilter = selector(
+    "demand-model-filter",
+    [
+      { id: "ALL", name: "All models" },
+      { id: "HistGradientBoostingRegressor", name: "ML-gated (HGBR)" },
+      { id: "historical_mean", name: "Fallback (Historical mean)" },
+    ],
+    state.demandForecastModelFilter || "ALL",
+  );
+  modelFilter.addEventListener("change", () => {
+    state.demandForecastModelFilter = modelFilter.value;
+    refresh("", modelFilter.id);
+  });
+
+  const horizonSelect = selector(
+    "demand-horizon-select",
+    [
+      { id: "7", name: "Next 7 days" },
+      { id: "14", name: "Next 14 days" },
+    ],
+    String(state.demandForecastHorizon || 7),
+  );
+  horizonSelect.addEventListener("change", () => {
+    state.demandForecastHorizon = Number(horizonSelect.value) || 7;
+    void loadDemandForecast(context, { explicit: true });
+  });
+
+  const idleBtnLabel = forecast
+    ? "Refresh Forecast"
+    : (state.demandForecastError ? "Retry Forecast" : "Load Demand Forecast");
+  const loadBtn = button(
+    state.demandForecastLoading ? "Loading forecast..." : idleBtnLabel,
+    "secondary",
+  );
+  loadBtn.id = "load-demand-forecast";
+  loadBtn.disabled = Boolean(state.demandForecastLoading);
+  loadBtn.addEventListener("click", () => {
+    void loadDemandForecast(context, { explicit: true });
+  });
+
+  children.push(
+    el("div", "excel-upload-controls",
+      field("Horizon", horizonSelect),
+      field("Warehouse", whFilter),
+      field("Model", modelFilter),
+      loadBtn,
+    ),
+  );
+
+  if (state.demandForecastLoading && !forecast) {
+    children.push(el("p", "panel-note", "Loading advisory warehouse demand forecasts from backend..."));
+  }
+  if (state.demandForecastError) {
+    children.push(el("p", "recovery-error", state.demandForecastError));
+  }
+  if (!forecast && !state.demandForecastLoading && !state.demandForecastError) {
+    children.push(el("p", "empty", "Click \"Load Demand Forecast\" to view next-7-day advisory forecasts from data/demand.csv."));
+  }
+
+  if (forecast) {
+    const inner = forecast.validation_summary?.inner_validation_gate;
+    const holdout = forecast.validation_summary?.out_of_sample_holdout;
+    const rowCountText = typeof forecast.total_training_rows === "number"
+      ? ` · ${forecast.total_training_rows} records`
+      : "";
+    const seriesCount = forecast.series_count ?? forecast.series_forecasts.length;
+    const mlCount = forecast.ml_selected_count ?? forecast.series_forecasts.filter(s => s.selected_model === "HistGradientBoostingRegressor").length;
+    const fallbackCount = forecast.historical_mean_fallback_count ?? Math.max(0, seriesCount - mlCount);
+
+    children.push(
+      el("div", "recovery-meta",
+        el("span", "", `Dataset source: ${forecast.dataset_source || "data/demand.csv"}`),
+        el("span", "", `Historical training data: ${forecast.history_start || "—"} – ${forecast.history_end || "—"} (${forecast.history_days ?? "—"} days${rowCountText})`),
+        el("span", "", `Future forecast horizon: ${forecast.forecast_start || "—"} – ${forecast.forecast_end || "—"} (${forecast.horizon_days ?? state.demandForecastHorizon ?? 7} advisory days · post-history)`),
+        el("span", "", "Feeds: Challenge CSV only (no live telemetry / no auto-orders)"),
+      ),
+      el("div", "recovery-metrics stock-kpi-grid",
+        metricCard("Series evaluated", seriesCount, "cyan"),
+        metricCard("ML-selected (HGBR)", mlCount, mlCount > 0 ? "ok" : "neutral"),
+        metricCard("Mean fallback", fallbackCount, "neutral"),
+        metricCard(
+          "Hist. holdout MAE (Hybrid vs Base)",
+          holdout && holdout.hybrid_mae != null && holdout.baseline_mae != null ? `${holdout.hybrid_mae} vs ${holdout.baseline_mae}` : "N/A",
+          holdout && holdout.hybrid_mae < holdout.baseline_mae ? "ok" : "neutral",
+        ),
+        metricCard(
+          "Hist. holdout RMSE (Hybrid vs Base)",
+          holdout && holdout.hybrid_rmse != null && holdout.baseline_rmse != null ? `${holdout.hybrid_rmse} vs ${holdout.baseline_rmse}` : "N/A",
+          holdout && holdout.hybrid_rmse < holdout.baseline_rmse ? "ok" : "neutral",
+        ),
+        metricCard(
+          `Inner gate (${inner?.val_days ?? 14}d val MAE)`,
+          inner && inner.hgbr_mae != null && inner.baseline_mae != null ? `HGBR ${inner.hgbr_mae} vs Base ${inner.baseline_mae}` : "N/A",
+          "cyan",
+        ),
+      ),
+    );
+
+    const filtered = forecast.series_forecasts.filter(item => {
+      if (selectedWh !== "ALL" && (item.warehouse || "") !== selectedWh) {
+        return false;
+      }
+      if ((state.demandForecastModelFilter || "ALL") !== "ALL" && item.selected_model !== state.demandForecastModelFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    const seriesRows = filtered.map(item => {
+      const isMl = item.selected_model === "HistGradientBoostingRegressor";
+      const inspectBtn = button(
+        state.selectedForecastSeriesId === item.series_id ? "Viewing" : "Daily view",
+        "secondary",
+      );
+      inspectBtn.addEventListener("click", () => {
+        state.selectedForecastSeriesId = item.series_id;
+        refresh("", "demand-series-inspector");
+      });
+      return el("tr", "",
+        el("td", "code", item.series_id),
+        el("td", "", badge(isMl ? "HGBR (ML)" : "Historical mean", isMl ? "ok" : "neutral")),
+        el("td", "number", item.historical_mean != null ? String(item.historical_mean) : "—"),
+        el("td", "number", item.weekday_avg_predicted != null ? String(item.weekday_avg_predicted) : "—"),
+        el("td", "number", item.weekend_avg_predicted != null ? String(item.weekend_avg_predicted) : "—"),
+        el("td", "number", item.total_horizon_predicted_units != null ? String(item.total_horizon_predicted_units) : "—"),
+        el("td", "number", `${item.inner_val_baseline_mae ?? "—"} / ${item.inner_val_hgbr_mae ?? "—"}`),
+        el("td", "", inspectBtn),
+      );
+    });
+
+    const emptySeriesMsg = forecast.series_forecasts.length === 0
+      ? "No demand forecast series were returned by the backend."
+      : "No demand series match the selected filter.";
+
+    children.push(
+      seriesRows.length
+        ? table(
+          ["Series", "Selected model", "Hist. mean", "Wkdy avg", "Wknd avg", `${forecast.horizon_days ?? state.demandForecastHorizon ?? 7}d total`, "Val MAE (Base/ML)", "Inspect"],
+          seriesRows,
+          "Warehouse-product demand forecast table",
+        )
+        : el("p", "empty", emptySeriesMsg),
+    );
+
+    const focused = forecast.series_forecasts.find(s => s.series_id === state.selectedForecastSeriesId)
+      || forecast.series_forecasts[0];
+
+    const exp = forecast.model_explainability;
+    const mlRuleText = exp?.gate_rule
+      || `Use HistGradientBoostingRegressor only when chronological inner validation beats per-series historical mean by > ${forecast.improvement_threshold ?? 0.25} in BOTH MAE and RMSE.`;
+    const mlSelText = exp?.ml_selection_summary
+      || `${mlCount} of ${seriesCount} series (${(inner?.ml_selected_series || []).join(", ") || "none"}) used HistGradientBoostingRegressor.`;
+    const fallbackSelText = exp?.fallback_selection_summary
+      || `${fallbackCount} of ${seriesCount} series used per-series historical mean fallback.`;
+
+    const explainBox = el("div", "heatmap-grid",
+      el("div", "heatmap-cell tone-ok",
+        el("div", "heatmap-head", el("span", "", "Why ML (HistGradientBoostingRegressor)"), badge(`${mlCount} series`, "ok")),
+        el("div", "heatmap-meta", mlSelText),
+      ),
+      el("div", "heatmap-cell tone-neutral",
+        el("div", "heatmap-head", el("span", "", "Why Historical Mean Fallback"), badge(`${fallbackCount} series`, "neutral")),
+        el("div", "heatmap-meta", fallbackSelText),
+      ),
+    );
+    explainBox.id = "demand-explainability-summary";
+    children.push(
+      el("h3", "subpanel-title", "Model selection explainability"),
+      el("p", "panel-note", mlRuleText),
+      explainBox,
+    );
+
+    if (Array.isArray(exp?.feature_importances) && exp.feature_importances.length) {
+      const maxShare = Math.max(...exp.feature_importances.map(f => Number(f.importance_share_pct || 0)), 1);
+      children.push(
+        el("h3", "subpanel-title", "Feature importance (chronological validation MAE impact)"),
+        el("div", "viz-strip",
+          ...exp.feature_importances.map(f => el("div", "viz-item",
+            el("div", "viz-head",
+              el("span", "", f.label || f.feature || "Feature"),
+              el("strong", "", `+${f.mae_importance ?? 0} MAE (${f.importance_share_pct ?? 0}%)`),
+            ),
+            progressBar(f.importance_share_pct ?? 0, maxShare, Number(f.importance_share_pct) >= 10 ? "cyan" : "ok"),
+          )),
+        ),
+      );
+    }
+
+    if (focused) {
+      const fExp = focused.explainability;
+      const baseMae = Number(focused.inner_val_baseline_mae);
+      const hgMae = Number(focused.inner_val_hgbr_mae);
+      const baseRmse = Number(focused.inner_val_baseline_rmse);
+      const hgRmse = Number(focused.inner_val_hgbr_rmse);
+      const maeGain = fExp?.mae_gain ?? (Number.isFinite(baseMae) && Number.isFinite(hgMae) ? Number((baseMae - hgMae).toFixed(4)) : 0);
+      const rmseGain = fExp?.rmse_gain ?? (Number.isFinite(baseRmse) && Number.isFinite(hgRmse) ? Number((baseRmse - hgRmse).toFixed(4)) : 0);
+      const threshold = fExp?.gate_threshold ?? forecast.improvement_threshold ?? 0.25;
+      const passedMae = fExp?.passed_mae_gate ?? (maeGain > threshold);
+      const passedRmse = fExp?.passed_rmse_gate ?? (rmseGain > threshold);
+
+      const dailyRows = (Array.isArray(focused.daily_forecasts) ? focused.daily_forecasts : []).map(d => {
+        const histMeanNum = Number(focused.historical_mean);
+        const predNum = Number(d.predicted_units);
+        let deltaText = "—";
+        if (Number.isFinite(histMeanNum) && Number.isFinite(predNum)) {
+          const delta = Number((predNum - histMeanNum).toFixed(2));
+          deltaText = delta === 0 ? "0.00" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)}`;
+        }
+        return el("tr", "",
+          el("td", "code", d.date),
+          el("td", "", d.day_name || "—"),
+          el("td", "", badge(d.is_weekend ? "Weekend" : "Weekday", d.is_weekend ? "cyan" : "neutral")),
+          el("td", "number", String(d.predicted_units)),
+          el("td", "number", d.recommended_units_ceil != null ? String(d.recommended_units_ceil) : String(Math.ceil(predNum))),
+          el("td", "number", deltaText),
+        );
+      });
+
+      const inspectorDetails = [
+        el("summary", "", `Model explainability & daily forecast: ${focused.series_id} (${focused.selected_model})`),
+        el("p", "panel-note", fExp?.plain_explanation || focused.selection_reason || "Selection metadata unavailable."),
+        el("div", "recovery-meta",
+          badge(`MAE gain: ${maeGain >= 0 ? "+" : ""}${maeGain} (${passedMae ? "Pass" : "Fallback"})`, passedMae ? "ok" : "neutral"),
+          badge(`RMSE gain: ${rmseGain >= 0 ? "+" : ""}${rmseGain} (${passedRmse ? "Pass" : "Fallback"})`, passedRmse ? "ok" : "neutral"),
+          el("span", "", `Val MAE: Base ${focused.inner_val_baseline_mae ?? "—"} vs ML ${focused.inner_val_hgbr_mae ?? "—"}`),
+          el("span", "", `Val RMSE: Base ${focused.inner_val_baseline_rmse ?? "—"} vs ML ${focused.inner_val_hgbr_rmse ?? "—"}`),
+          ...(fExp ? [
+            el("span", "", `Driver: ${fExp.primary_driver ?? "—"}`),
+            el("span", "", `Hist. Wkdy ${fExp.historical_weekday_mean ?? "—"} vs Wknd ${fExp.historical_weekend_mean ?? "—"} (sd ${fExp.historical_stdev ?? "—"})`),
+          ] : []),
+        ),
+        dailyRows.length
+          ? table(
+            ["Date", "Day", "Period", "Predicted units", "Ceil units", "vs Hist. mean"],
+            dailyRows,
+            `Daily forecast for ${focused.series_id}`,
+          )
+          : el("p", "empty", "No daily forecast entries returned for this series."),
+      ];
+      const dailyPanel = el("details", "tech-details", ...inspectorDetails);
+      dailyPanel.id = "demand-series-inspector";
+      dailyPanel.open = true;
+      children.push(dailyPanel);
+    }
+
+    const limitationsList = Array.isArray(exp?.model_limitations) && exp.model_limitations.length
+      ? exp.model_limitations
+      : [
+        "Forecasts use the supplied challenge dataset (data/demand.csv) only; no live supplier, inventory, or external demand feeds exist.",
+        "Predictions are advisory estimates rather than confirmed demand; one challenge dataset does not establish real-world generalization or production readiness.",
+        "Validation MAE/RMSE are historical evaluation results, not guaranteed future accuracy, as demand patterns may change.",
+      ];
+    const limitationsPanel = el("details", "tech-details",
+      el("summary", "", `Data scope & model limitations (${limitationsList.length}) · Historical eval ≠ guaranteed future accuracy`),
+      ...limitationsList.map(item => el("p", "", "• " + item)),
+    );
+    limitationsPanel.id = "demand-forecast-limitations";
+    children.push(limitationsPanel);
+  }
+
+  return panel("Demand forecast (Warehouse CSV · Advisory)", ...children);
 }
 
 function stockMonitorPanel(context) {
@@ -2267,9 +2695,17 @@ function purchasingView(context) {
       ),
     ];
   } else if (activeNav === "inventory") {
+    if (!state.demandForecast && !state.demandForecastLoading && !state.demandForecastAutoAttempted) {
+      queueMicrotask(() => {
+        if (!state.demandForecast && !state.demandForecastLoading && !state.demandForecastAutoAttempted) {
+          void loadDemandForecast(context, { explicit: false });
+        }
+      });
+    }
     mainSections = [
       stockMonitorPanel(context),
       shortageTimeline(scenario, shops, board),
+      demandForecastPanel(context),
     ];
   } else if (activeNav === "logistics") {
     mainSections = [
@@ -2860,6 +3296,14 @@ async function start() {
       stockMonitorLoading: false,
       stockMonitorError: "",
       stockDelayUpdates: {},
+      demandForecast: null,
+      demandForecastLoading: false,
+      demandForecastError: "",
+      demandForecastAutoAttempted: false,
+      demandForecastHorizon: 7,
+      demandForecastWarehouseFilter: "ALL",
+      demandForecastModelFilter: "ALL",
+      selectedForecastSeriesId: "",
       deliveryTracker: null,
       trackerLoading: false,
       trackerError: "",

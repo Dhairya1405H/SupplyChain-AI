@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.alternatives import approve_alternative, compare_alternatives
 from backend.delivery_tracker import DeliveryTrackerError, build_delivery_tracker
+from backend.demand_forecast import DemandForecastError, generate_demand_forecast
 from backend.persistence import (
     RolePermissionError,
     enforce_role,
@@ -40,6 +41,7 @@ from backend.schemas import (
     DeliveryStatus,
     DeliveryTrackerRequest,
     DeliveryTrackerResponse,
+    DemandForecastResponse,
     ExcelConfirmRequest,
     ExcelConfirmResponse,
     ExcelPreviewResponse,
@@ -649,3 +651,27 @@ def post_sourcing_route(
     except SourcingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return SourcingRouteResponse(**result)
+
+
+@app.get("/api/demand-forecast", response_model=DemandForecastResponse)
+def get_demand_forecast(
+    horizon_days: int = Query(
+        default=7,
+        ge=1,
+        le=14,
+        description="Number of future days to forecast after the end of data/demand.csv (default 7).",
+    ),
+    x_user_role: str | None = Header(default=None),
+) -> DemandForecastResponse:
+    """Return advisory next-7-day warehouse-product demand forecasts trained on data/demand.csv."""
+    _require_role(x_user_role, "stock_monitor")
+    try:
+        result = generate_demand_forecast(horizon_days=horizon_days)
+    except DemandForecastError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Demand forecast service failed due to an internal error.",
+        ) from exc
+    return DemandForecastResponse(**result)

@@ -1322,3 +1322,418 @@ test("16: Visual Command Center (#nav-visual) renders all 6 analytics sections a
   assert.match(afterDisrupt, /Disrupted \(Cancelled\)/);
   assert.match(afterDisrupt, /Active short: 6/);
 });
+
+function sampleDemandForecastResponse(horizonDays = 7) {
+  return {
+    dataset_source: "data/demand.csv (challenge warehouse historical dataset)",
+    advisory_disclaimer: "Advisory forecast trained solely on the challenge historical dataset (data/demand.csv). Not connected to Pickup Desk recovery decisions, stock transfers, or automatic orders.",
+    connected_to_pickup_recovery: false,
+    connected_to_automatic_orders: false,
+    uses_external_ai_apis: false,
+    uses_synthetic_data: false,
+    history_start: "2026-12-23",
+    history_end: "2027-03-22",
+    history_days: 90,
+    total_training_rows: 3240,
+    forecast_start: "2027-03-23",
+    forecast_end: horizonDays === 14 ? "2027-04-05" : "2027-03-29",
+    horizon_days: horizonDays,
+    series_count: 2,
+    ml_selected_count: 1,
+    historical_mean_fallback_count: 1,
+    improvement_threshold: 0.25,
+    leakage_checks: {
+      chronological_split_enforced: true,
+      disjoint_train_eval_dates: true,
+      calendar_only_horizon_features: true,
+      forecast_strictly_after_history: true,
+    },
+    validation_summary: {
+      inner_validation_gate: {
+        train_start: "2026-12-23",
+        train_end: "2027-03-08",
+        train_days: 76,
+        val_start: "2027-03-09",
+        val_end: "2027-03-22",
+        val_days: 14,
+        baseline_mae: 1.1273,
+        baseline_rmse: 2.0742,
+        hgbr_mae: 0.9058,
+        hgbr_rmse: 1.1993,
+        ml_selected_series: ["W1-P08"],
+      },
+      out_of_sample_holdout: {
+        train_days: 70,
+        test_start: "2027-03-03",
+        test_end: "2027-03-22",
+        test_days: 20,
+        test_rows: 720,
+        baseline_mae: 1.1346,
+        baseline_rmse: 2.0954,
+        hgbr_mae: 0.9179,
+        hgbr_rmse: 1.2024,
+        hybrid_mae: 0.8782,
+        hybrid_rmse: 1.1761,
+        ml_selected_series: ["W1-P08"],
+      },
+    },
+    model_explainability: {
+      gate_rule: "Use HistGradientBoostingRegressor only when chronological 14-day inner validation beats per-series historical mean by > 0.25 in BOTH MAE and RMSE.",
+      ml_selection_summary: "1 of 2 series (W1-P08) used HistGradientBoostingRegressor after demonstrating >0.25 gains in both MAE and RMSE on chronological inner validation.",
+      fallback_selection_summary: "1 of 2 series fell back to per-series historical mean because HGBR did not improve BOTH MAE and RMSE by more than 0.25 on the trailing 14-day inner validation window.",
+      feature_importance_method: "Permutation importance on chronological inner validation rows (mean validation MAE increase across 10 shuffles per input feature).",
+      feature_importances: [
+        { feature: "product", label: "Product SKU", mae_importance: 1.42, importance_share_pct: 52.6 },
+        { feature: "day_of_week", label: "Day of Week", mae_importance: 0.68, importance_share_pct: 25.2 },
+        { feature: "warehouse", label: "Warehouse", mae_importance: 0.45, importance_share_pct: 16.7 },
+        { feature: "is_weekend", label: "Weekend Indicator", mae_importance: 0.15, importance_share_pct: 5.5 },
+      ],
+      model_limitations: [
+        "Trained solely on the supplied challenge dataset (data/demand.csv): no live supplier feeds, live inventory telemetry, or external demand feeds.",
+        "Forecasts are advisory estimates rather than confirmed demand; one challenge dataset does not establish real-world generalization or production readiness.",
+        "Validation MAE and RMSE reflect historical backtest splits only, not guaranteed future accuracy — real-world demand patterns may change.",
+      ],
+    },
+    series_forecasts: [
+      {
+        series_id: "W1-P01",
+        warehouse: "W1",
+        product: "P01",
+        selected_model: "historical_mean",
+        selection_reason: "Fallback to per-series historical mean.",
+        historical_mean: 8.11,
+        inner_val_baseline_mae: 1.0,
+        inner_val_baseline_rmse: 1.2,
+        inner_val_hgbr_mae: 1.05,
+        inner_val_hgbr_rmse: 1.25,
+        total_horizon_predicted_units: 56.77,
+        weekday_avg_predicted: 8.11,
+        weekend_avg_predicted: 8.11,
+        explainability: {
+          gate_threshold: 0.25,
+          mae_gain: -0.05,
+          rmse_gain: -0.05,
+          passed_mae_gate: false,
+          passed_rmse_gate: false,
+          historical_weekday_mean: 8.1,
+          historical_weekend_mean: 8.12,
+          historical_weekend_delta: 0.02,
+          historical_stdev: 1.34,
+          primary_driver: "Stationary baseline without reliable calendar seasonality",
+          plain_explanation: "Historical Mean fallback was selected to prevent overfitting stationary noise.",
+        },
+        daily_forecasts: [
+          { date: "2027-03-23", day_of_week: 1, day_name: "Tue", is_weekend: false, predicted_units: 8.11, recommended_units_ceil: 9 },
+        ],
+      },
+      {
+        series_id: "W1-P08",
+        warehouse: "W1",
+        product: "P08",
+        selected_model: "HistGradientBoostingRegressor",
+        selection_reason: "Inner validation improved MAE by 9.131 and RMSE by 10.136 (both > 0.25).",
+        historical_mean: 11.5,
+        inner_val_baseline_mae: 9.2199,
+        inner_val_baseline_rmse: 10.2523,
+        inner_val_hgbr_mae: 0.0892,
+        inner_val_hgbr_rmse: 0.1159,
+        total_horizon_predicted_units: 79.75,
+        weekday_avg_predicted: 5.0,
+        weekend_avg_predicted: 27.38,
+        explainability: {
+          gate_threshold: 0.25,
+          mae_gain: 9.1307,
+          rmse_gain: 10.1364,
+          passed_mae_gate: true,
+          passed_rmse_gate: true,
+          historical_weekday_mean: 5.0,
+          historical_weekend_mean: 27.58,
+          historical_weekend_delta: 22.58,
+          historical_stdev: 10.34,
+          primary_driver: "Day-of-week & weekend calendar seasonality",
+          plain_explanation: "HistGradientBoostingRegressor was selected because inner validation error dropped from MAE 9.220 to 0.089.",
+        },
+        daily_forecasts: [
+          { date: "2027-03-23", day_of_week: 1, day_name: "Tue", is_weekend: false, predicted_units: 4.97, recommended_units_ceil: 5 },
+          { date: "2027-03-27", day_of_week: 5, day_name: "Sat", is_weekend: true, predicted_units: 29.62, recommended_units_ceil: 30 },
+          { date: "2027-03-28", day_of_week: 6, day_name: "Sun", is_weekend: true, predicted_units: 25.13, recommended_units_ceil: 26 },
+        ],
+      },
+    ],
+  };
+}
+
+test("17: Inventory Demand Forecast panel loads advisory predictions, filters series, and stays isolated", async () => {
+  const forecastCalls = [];
+  let failForecast = false;
+  let resolvePending = null;
+
+  const { byId } = await mountDesk(async (url) => {
+    if (url === "./data/pickups.json") {
+      return { ok: true, json: async () => pickupsScenario };
+    }
+    if (url.startsWith("http://127.0.0.1:8010/api/demand-forecast")) {
+      forecastCalls.push(url);
+      if (failForecast) {
+        return { ok: false, status: 500, json: async () => ({ detail: "Forecast service unavailable" }) };
+      }
+      if (resolvePending) {
+        const data = await new Promise((resolve) => {
+          resolvePending.done = () => resolve(sampleDemandForecastResponse(14));
+        });
+        return { ok: true, status: 200, json: async () => data };
+      }
+      return { ok: true, status: 200, json: async () => sampleDemandForecastResponse(7) };
+    }
+    if (url.startsWith("http://127.0.0.1:8010/api/state") || url.startsWith("http://127.0.0.1:8010/api/audit-log")) {
+      return { ok: true, status: 200, json: async () => ({ count: 0, entries: [] }) };
+    }
+    if (url.startsWith("http://127.0.0.1:8010/api/stock-monitor")) {
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    return { ok: true, status: 200, json: async () => sampleRecoveryResponse() };
+  });
+
+  // No demand forecast request on initial Purchasing/Overview load.
+  assert.equal(forecastCalls.length, 0);
+
+  byId.get("nav-inventory").dispatch("click");
+  await flush();
+
+  assert.equal(forecastCalls.length, 1);
+  assert.match(forecastCalls[0], /horizon_days=7/);
+
+  const invText = byId.get("workspace").textContent;
+  assert.match(invText, /Demand forecast \(Warehouse CSV · Advisory\)/);
+  assert.match(invText, /Not connected to Pickup Desk recovery decisions, stock transfers, or automatic orders/);
+  assert.match(invText, /0\.8782 vs 1\.1346/);
+  assert.match(invText, /W1-P08/);
+  assert.match(invText, /HGBR \(ML\)/);
+  assert.match(invText, /29\.62/);
+  assert.match(invText, /25\.13/);
+  assert.match(invText, /W1-P01/);
+  assert.match(invText, /Historical mean/);
+  assert.match(invText, /Model selection explainability/);
+  assert.match(invText, /Why ML \(HistGradientBoostingRegressor\)/);
+  assert.match(invText, /Why Historical Mean Fallback/);
+  assert.match(invText, /Feature importance \(chronological validation MAE impact\)/);
+  assert.match(invText, /Product SKU/);
+  assert.match(invText, /Day-of-week & weekend calendar seasonality/);
+  assert.match(invText, /MAE gain: \+9\.1307 \(Pass\)/);
+  assert.match(invText, /Historical training data: 2026-12-23 – 2027-03-22 \(90 days · 3240 records\)/);
+  assert.match(invText, /Future forecast horizon: 2027-03-23 – 2027-03-29 \(7 advisory days/);
+  assert.match(invText, /Data scope & model limitations/);
+  assert.match(invText, /not guaranteed future accuracy/);
+  assert.match(invText, /real-world generalization/);
+
+  // Model filter narrows rows to fallback only without touching recovery state.
+  byId.get("demand-model-filter").value = "historical_mean";
+  byId.get("demand-model-filter").dispatch("change");
+  assert.doesNotMatch(byId.get("workspace").textContent, /HGBR \(ML\)/);
+
+  // Duplicate clicks while horizon=14 request is pending do not trigger duplicate fetches.
+  resolvePending = {};
+  byId.get("demand-horizon-select").value = "14";
+  byId.get("demand-horizon-select").dispatch("change");
+  byId.get("load-demand-forecast").dispatch("click");
+  assert.equal(forecastCalls.length, 2);
+  assert.equal(byId.get("load-demand-forecast").disabled, true);
+  resolvePending.done();
+  resolvePending = null;
+  await flush();
+  assert.equal(byId.get("load-demand-forecast").disabled, false);
+
+  // HTTP error displays safely inside the forecast panel without blocking Pickup Desk recovery.
+  failForecast = true;
+  byId.get("load-demand-forecast").dispatch("click");
+  await flush();
+  assert.match(byId.get("workspace").textContent, /Forecast service unavailable/);
+  // Stale forecast table must not continue displaying as fresh after error.
+  assert.doesNotMatch(byId.get("workspace").textContent, /29\.62/);
+});
+
+test("18: Demand Forecast handles network failure, timeout, HTTP 422, malformed payload, missing optional fields, and retry", async () => {
+  let mode = "network";
+  const calls = [];
+  globalThis.__SUPPLYCHAIN_FORECAST_TIMEOUT_MS__ = 20;
+
+  try {
+    const { byId } = await mountDesk(async (url, init = {}) => {
+      if (url === "./data/pickups.json") {
+        return { ok: true, json: async () => pickupsScenario };
+      }
+      if (url.startsWith("http://127.0.0.1:8010/api/demand-forecast")) {
+        calls.push({ url, init });
+        if (mode === "network") {
+          throw new TypeError("Failed to fetch");
+        }
+        if (mode === "timeout") {
+          return await new Promise((_, reject) => {
+            if (init.signal) {
+              init.signal.addEventListener("abort", () => {
+                const err = new Error("Aborted");
+                err.name = "AbortError";
+                reject(err);
+              });
+            }
+          });
+        }
+        if (mode === "http422") {
+          return {
+            ok: false,
+            status: 422,
+            json: async () => ({ detail: [{ msg: "Input should be less than or equal to 14" }] }),
+          };
+        }
+        if (mode === "malformed") {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ series_forecasts: [{ series_id: "BROKEN", daily_forecasts: "not-an-array" }] }),
+          };
+        }
+        if (mode === "partial_ok") {
+          const minimal = sampleDemandForecastResponse(7);
+          delete minimal.total_training_rows;
+          delete minimal.model_explainability;
+          minimal.validation_summary = { inner_validation_gate: null, out_of_sample_holdout: null };
+          minimal.series_forecasts = minimal.series_forecasts.map(({ explainability, ...rest }) => rest);
+          return { ok: true, status: 200, json: async () => minimal };
+        }
+        return { ok: true, status: 200, json: async () => sampleDemandForecastResponse(7) };
+      }
+      if (url.startsWith("http://127.0.0.1:8010/api/state") || url.startsWith("http://127.0.0.1:8010/api/audit-log")) {
+        return { ok: true, status: 200, json: async () => ({ count: 0, entries: [] }) };
+      }
+      if (url.startsWith("http://127.0.0.1:8010/api/stock-monitor")) {
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => sampleRecoveryResponse() };
+    });
+
+    // 1. Network failure on initial Inventory open
+    byId.get("nav-inventory").dispatch("click");
+    await flush();
+    assert.equal(calls.length, 1);
+    let text = byId.get("workspace").textContent;
+    assert.match(text, /Could not reach Demand Forecast backend/);
+    assert.match(byId.get("load-demand-forecast").textContent, /Retry Forecast/);
+    // Inventory still renders Stock monitor & Shortage timeline cleanly
+    assert.match(text, /Stock monitor & need-by/);
+    assert.match(text, /Shortage timeline/);
+
+    // 2. Request timeout triggers AbortController cleanly and recovers
+    mode = "timeout";
+    byId.get("load-demand-forecast").dispatch("click");
+    await new Promise((r) => setTimeout(r, 45));
+    await flush();
+    text = byId.get("workspace").textContent;
+    assert.match(text, /Demand forecast request timed out/);
+    assert.equal(byId.get("load-demand-forecast").disabled, false);
+
+    // 3. HTTP 422 Pydantic validation array formats safely without [object Object]
+    mode = "http422";
+    byId.get("load-demand-forecast").dispatch("click");
+    await flush();
+    text = byId.get("workspace").textContent;
+    assert.match(text, /Input should be less than or equal to 14/);
+    assert.doesNotMatch(text, /\[object Object\]/);
+
+    // 4. Malformed payload is rejected without showing partial/stale rows
+    mode = "malformed";
+    byId.get("load-demand-forecast").dispatch("click");
+    await flush();
+    text = byId.get("workspace").textContent;
+    assert.match(text, /Received malformed or incomplete demand forecast data/);
+    assert.doesNotMatch(text, /BROKEN/);
+
+    // 5. Retry succeeds with optional fields missing (partial_ok) without crashing
+    mode = "partial_ok";
+    byId.get("load-demand-forecast").dispatch("click");
+    await flush();
+    text = byId.get("workspace").textContent;
+    assert.match(text, /W1-P08/);
+    assert.match(text, /29\.62/);
+    assert.match(text, /Data scope & model limitations/);
+    assert.match(byId.get("load-demand-forecast").textContent, /Refresh Forecast/);
+    assert.doesNotMatch(text, /Received malformed/);
+
+    // Other workspaces (Recovery) remain completely functional
+    byId.get("nav-recovery").dispatch("click");
+    assert.match(byId.get("workspace").textContent, /Recovery recommendation/);
+  } finally {
+    delete globalThis.__SUPPLYCHAIN_FORECAST_TIMEOUT_MS__;
+  }
+});
+
+test("19: API base URL resolver supports custom base, strips trailing slashes, defaults to localhost, and wires all 13 endpoints", async () => {
+  const seenUrls = [];
+  const prevGlobal = globalThis.__SUPPLYCHAIN_API_BASE__;
+  try {
+    // 1. Default localhost fallback when unset
+    delete globalThis.__SUPPLYCHAIN_API_BASE__;
+    const modDefault = await import(`${deskUrl}?case=apibase-default`);
+    assert.equal(modDefault.resolveApiBaseUrl(), "http://127.0.0.1:8010");
+    const defaultEndpoints = modDefault.buildApiEndpoints();
+    assert.equal(Object.keys(defaultEndpoints).length, 13);
+    assert.equal(defaultEndpoints.demandForecastEndpoint, "http://127.0.0.1:8010/api/demand-forecast");
+
+    // 2. Trailing slash normalization + custom global base across all 13 endpoints
+    globalThis.__SUPPLYCHAIN_API_BASE__ = "  https://backend-demo.example.com///  ";
+    assert.equal(modDefault.resolveApiBaseUrl(), "https://backend-demo.example.com");
+
+    const customEndpoints = modDefault.buildApiEndpoints();
+    const expectedPaths = {
+      recoveryEndpoint: "/api/recovery/plan",
+      compareAlternativesEndpoint: "/api/recovery/compare",
+      approveAlternativeEndpoint: "/api/recovery/approve",
+      staffDocumentsEndpoint: "/api/staff/documents",
+      stateEndpoint: "/api/state",
+      auditLogEndpoint: "/api/audit-log",
+      stockMonitorEndpoint: "/api/stock-monitor",
+      deliveryTrackerEndpoint: "/api/deliveries/tracker",
+      excelPreviewEndpoint: "/api/warehouse/excel/preview",
+      excelConfirmEndpoint: "/api/warehouse/excel/confirm",
+      workbookPreviewEndpoint: "/api/excel/workbook/preview",
+      workbookConfirmEndpoint: "/api/excel/workbook/confirm",
+      demandForecastEndpoint: "/api/demand-forecast",
+    };
+    assert.equal(Object.keys(customEndpoints).length, 13);
+    for (const [key, relPath] of Object.entries(expectedPaths)) {
+      assert.equal(customEndpoints[key], `https://backend-demo.example.com${relPath}`);
+    }
+
+    // 3. End-to-end mount sends API requests to custom base while keeping ./data/pickups.json relative
+    const { byId } = await mountDesk(async (url) => {
+      seenUrls.push(url);
+      if (url === "./data/pickups.json") {
+        return { ok: true, json: async () => pickupsScenario };
+      }
+      if (url === "https://backend-demo.example.com/api/demand-forecast?horizon_days=7") {
+        return { ok: true, status: 200, json: async () => sampleDemandForecastResponse(7) };
+      }
+      if (url.startsWith("https://backend-demo.example.com/api/state") || url.startsWith("https://backend-demo.example.com/api/audit-log")) {
+        return { ok: true, status: 200, json: async () => ({ count: 0, entries: [] }) };
+      }
+      if (url === "https://backend-demo.example.com/api/stock-monitor") {
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => sampleRecoveryResponse() };
+    });
+
+    byId.get("generate-recovery").dispatch("click");
+    await flush();
+    byId.get("nav-inventory").dispatch("click");
+    await flush();
+
+    assert.ok(seenUrls.includes("./data/pickups.json"));
+    assert.ok(seenUrls.includes("https://backend-demo.example.com/api/recovery/plan"));
+    assert.ok(seenUrls.includes("https://backend-demo.example.com/api/stock-monitor"));
+    assert.ok(seenUrls.includes("https://backend-demo.example.com/api/deliveries/tracker"));
+    assert.ok(seenUrls.includes("https://backend-demo.example.com/api/demand-forecast?horizon_days=7"));
+    assert.ok(!seenUrls.some((u) => u.includes("127.0.0.1:8010")));
+  } finally {
+    if (prevGlobal === undefined) delete globalThis.__SUPPLYCHAIN_API_BASE__;
+    else globalThis.__SUPPLYCHAIN_API_BASE__ = prevGlobal;
+  }
+});
